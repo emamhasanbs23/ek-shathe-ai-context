@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-30  
 **Repos:** `ek-shathe-backend`, `ek_shathe_mobile`  
-**Status:** Approved (conversational); awaiting written-spec review  
+**Status:** Approved — implementing  
 **Depends on:** `docs/superpowers/specs/2026-11-25-trip-management-design.md`, `docs/superpowers/specs/2026-11-26-mobile-trip-journey-design.md`  
 **Learning source:** Week 6 Backend Learning Summary (transactions, authz, expense create) — Redis / rate limits / BullMQ deferred
 
