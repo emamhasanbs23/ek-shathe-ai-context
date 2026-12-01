@@ -168,7 +168,7 @@ Register static paths (`/mine`, `/discover`) **before** `/:tripId` so they are n
 }
 ```
 
-`title`, `description`, `origin` optional. `capacity` integer ≥ 2. Dates: `endDate` ≥ `startDate`.
+`title`, `description`, `origin` optional. `capacity` integer ≥ 2. Dates: `startDate` ≥ today (UTC date); `endDate` ≥ `startDate`.
 
 ### Representative responses
 
@@ -231,7 +231,7 @@ Register static paths (`/mine`, `/discover`) **before** `/:tripId` so they are n
 | Missing/invalid access token | 401 |
 | Not organizer when required | 403 |
 | Trip or join request not found | 404 |
-| Already a member; duplicate pending request; trip full; trip not `OPEN`; invalid status transition; accept/reject non-pending | 409 |
+| Already a member; duplicate pending request; trip full; trip not `OPEN`; invalid status transition; start with fewer than 2 members; accept/reject non-pending | 409 |
 | Unexpected failure | 500 (generic message; log server-side) |
 
 Unique constraint races surface as 409 via existing `UniqueConstraintError` handling where applicable.

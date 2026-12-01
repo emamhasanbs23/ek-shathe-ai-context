@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-01  
 **Repos:** `ek-shathe-backend`, `ek_shathe_mobile`  
-**Status:** Approved (conversational); awaiting written-spec review  
+**Status:** Implemented (curl verified; hot-restart mobile to pick up UI)  
 **Depends on:** `docs/superpowers/specs/2026-11-30-expense-settlement-design.md`, trip management + mobile trip journey specs
 
 ## Goal
