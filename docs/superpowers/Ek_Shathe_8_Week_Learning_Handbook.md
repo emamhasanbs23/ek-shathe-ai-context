@@ -4,11 +4,11 @@
 
 | | |
 |---|---|
-| Product | Ek-Shathe (trip discovery and shared expenses). The mobile app ships as **Cholo-Mile**. |
+| Product | Ek-Shathe (trip discovery and shared expenses). The mobile app ships as **SafarNama** (renamed from Cholo-Mile on 2026-12-23). |
 | Backend repo | `ek-shathe-backend`: Node.js 22, Express 5, PostgreSQL 17, Sequelize 6, Redis 7, BullMQ, Docker |
 | Mobile repo | `ek_shathe_mobile`: Flutter, Riverpod 3, GoRouter, Dio + Retrofit, Freezed, fpdart |
 | Source material | `docs/superpowers/Week_1…8_Backend_Learning_Summary_Ek_Shathe_Project.docx`, plus the specs and plans in `docs/superpowers/specs` and `docs/superpowers/plans` |
-| Written | 2026-12-22 |
+| Written | 2026-12-22, updated 2026-12-23 (invitations, Home and weather, onboarding, rebrand) |
 
 ---
 
@@ -22,7 +22,7 @@ Each week has three parts:
 
 Paths starting with `backend/` are in `ek-shathe-backend/`. Paths starting with `mobile/` are in `ek_shathe_mobile/`.
 
-Section 10 lists what the roadmap taught that the code does **not** do yet, so the gaps stay visible.
+Section 12 lists what the roadmap taught that the code does **not** do yet, so the gaps stay visible.
 
 ---
 
@@ -37,7 +37,7 @@ Section 10 lists what the roadmap taught that the code does **not** do yet, so t
 7. [Week 6: Reliability: caching, rate limiting and background jobs](#7-week-6--reliability-caching-rate-limiting-and-background-jobs)
 8. [Week 7: Docker, migrations and operations](#8-week-7--docker-migrations-and-operations)
 9. [Week 8: End-to-end integration, documentation and review](#9-week-8--end-to-end-integration-documentation-and-review)
-10. [Beyond the roadmap: object storage, email OTP and bookmarks](#10-beyond-the-roadmap--object-storage-email-otp-and-bookmarks)
+10. [Beyond the roadmap: object storage, email OTP, bookmarks and invitations](#10-beyond-the-roadmap--object-storage-email-otp-bookmarks-and-invitations)
 11. [The Flutter client: what we learned on mobile](#11-the-flutter-client--what-we-learned-on-mobile)
 12. [Gaps: taught but not yet implemented](#12-gaps--taught-but-not-yet-implemented)
 13. [One request, end to end](#13-one-request-end-to-end)
@@ -47,7 +47,7 @@ Section 10 lists what the roadmap taught that the code does **not** do yet, so t
 
 ## 1. The product in one page
 
-A user signs up and verifies their email with a 6-digit code. They create a trip, or discover one and ask to join. The organizer accepts members up to the trip's capacity, then starts the trip. During the trip, members record expenses: who paid, and who shared. At the end, the organizer generates a settlement. The backend works out who owes whom and creates the fewest practical payment instructions. Each payer marks their payment as paid, the receiver confirms it, and once every payment is confirmed the organizer completes the trip.
+A user signs up and verifies their email with a 6-digit code. They create a trip, or discover one and ask to join. The organizer can also search for people and invite them; an invitee accepts or declines from the trip screen. The organizer accepts members up to the trip's capacity, then starts the trip. During the trip, members record expenses: who paid, and who shared. At the end, the organizer generates a settlement. The backend works out who owes whom and creates the fewest practical payment instructions. Each payer marks their payment as paid, the receiver confirms it, and once every payment is confirmed the organizer completes the trip.
 
 ### Trip lifecycle
 
@@ -520,7 +520,7 @@ The full journey (register, verify, create trip, join, accept, start, expenses, 
 
 ---
 
-## 10. Beyond the roadmap: object storage, email OTP and bookmarks
+## 10. Beyond the roadmap: object storage, email OTP, bookmarks and invitations
 
 These came from our own specs (`docs/superpowers/specs/2026-12-14-user-profiles-avatars-design.md`, `docs/superpowers/specs/2026-12-17-s3-cdn-learning-notes.md`) after the 8 weeks.
 
@@ -577,6 +577,32 @@ Email delivery goes through the BullMQ email queue and Nodemailer. Locally, Mail
 
 On mobile, `TripSearchField` debounces input by 400 ms.
 
+### 10.5 Trip invitations: a second way in, kept consistent with the first
+
+**What we learned.** When two flows lead to the same result (a join request and an invitation both make someone a member), each must close the other, or stale rows pile up and the UI lies. Uniqueness that only applies to *some* rows needs a **partial** unique index. Search over other users' data must leak as little as possible.
+
+**Where it is used.**
+- `backend/src/migrations/20261222120000-create-trip-invitations.js`:
+  - `trip_invitations` keeps history (`PENDING` → `ACCEPTED` / `DECLINED` / `CANCELLED`, `decided_at`).
+  - Partial unique index on (`trip_id`, `invited_user_id`) **WHERE `status = 'PENDING'`**: at most one open invitation per person, while old rows stay. A lost race surfaces as `SequelizeUniqueConstraintError` and is mapped to 409 (Week 2: the constraint is the last line of defence).
+  - Index (`invited_user_id`, `status`) for "invitations waiting for me" lookups.
+- `backend/src/modules/invitations/invitation.service.js`:
+  - `searchInvitableUsers`: organizer only; `iLike` on name or email with `%` and `_` escaped (`escapeLike`); max 20 results; skips active members **and people with a pending join request**; emails masked (`j***@gmail.com`); flags people already invited.
+  - `createInvitation`: rejects self, non-`OPEN` trips, full trips, members, pending requesters and duplicate invitations with 409.
+  - `acceptInvitation`: the Week 2 pattern again: transaction, **lock the Trip row**, lock the invitation, re-check status and capacity, create the `TripMember`, mark the invitation `ACCEPTED`, and close any pending join request for that user.
+  - Authorization (Week 4, IDOR): the invitee's row is looked up by `id` **and** `invitedUserId = req.user.id`, so nobody can answer someone else's invitation.
+- `backend/src/modules/trips/trip.service.js → acceptJoinRequest` marks a pending invitation for the same user `ACCEPTED` in the same transaction. Before this fix, a member could stay on the organizer's "Invited" list forever.
+- Routes are mounted **before** the trip router (`app.js`) and declare `/invitations/me` before `/invitations/:invitationId`, so `me` is never parsed as an id (same lesson as bookmarks in 10.3).
+- Notifications (`workers/notification.worker.js`): `INVITATION_RECEIVED` and `INVITATION_CANCELLED` go to the invitee (`meta.targetUserId`); `INVITATION_ACCEPTED` and `INVITATION_DECLINED` go to the organizer. The type column is a plain string, so new types need no migration.
+
+**How it helps.** Organizers can fill seats with people they know instead of waiting for requests, without breaking the capacity guarantee or exposing other users' emails.
+
+### 10.6 Operations lesson: containers run the image, not your folder
+
+**What happened.** After adding `INVITATION_CANCELLED`, withdrawn invitations still produced no notification. The code was correct: the `api` and `worker` containers had been restarted but **not rebuilt**, and `compose.yaml` has no bind mount, so they ran the old code (checked with `docker exec ek-shathe-worker grep -c INVITATION_CANCELLED …` → 0).
+
+**Rule.** After any backend change, run `docker compose up -d --build api worker`. A plain `restart` or `up -d` reuses the old image. Rebuild the worker too, even if you only touched a service, because it imports the same source tree. (Week 7: an image is an immutable snapshot.)
+
 ---
 
 ## 11. The Flutter client: what we learned on mobile
@@ -600,7 +626,7 @@ mobile/lib/features/<feature>/
     └── *_page.dart
 ```
 
-Features: `auth`, `trips`, `expenses`, `settlements`, `notifications`, `profiles`, `splash`, `home`.
+Features: `auth`, `onboarding`, `home`, `weather`, `trips`, `expenses`, `settlements`, `notifications`, `profiles`, `splash`.
 
 **How it helps.** Same idea as the backend's controller/service split: UI never talks to Dio directly, and repositories can be faked in tests (`mocktail`).
 
@@ -633,6 +659,8 @@ This is the mobile mirror of the backend's `AppError` plus `errorHandler`.
 - Providers are annotated with `@riverpod` / `@Riverpod(keepAlive: true)`, and `build_runner` generates the code.
 - After a mutation, controllers `ref.invalidate(...)` the affected providers. For example, confirming a payment invalidates `tripSettlementProvider` and `tripBalancesProvider`. This is the client-side version of cache invalidation.
 - Notification providers are `keepAlive` so "mark all read" can finish its API call and then clear the Unread tab.
+- **Lesson: `keepAlive` data must be keyed to the user.** A new login used to show the previous account's notification count and list, because the keepAlive providers never rebuilt. Now they `ref.watch(currentUserProvider).value?.id` and return empty while signed out, and the session-expired path also invalidates `currentUserProvider` (`features/notifications/presentation/riverpod/notification_providers.dart`, `features/auth/presentation/riverpod/auth_providers.dart`). Any cache that outlives a screen has to be scoped to whoever it belongs to, which is the client-side version of IDOR thinking.
+- One API call, two views: `homeTripsProvider` (unfiltered `/trips/mine`, filtered on the client to open trips the user organizes, max two) and `myTripsProvider` (with the search query). Mutations invalidate both.
 - `bootstrap.dart` overrides providers at startup (flavor config, auth repository builder, session-expired signal, crash reporter, analytics) inside a `ProviderScope`.
 
 ### 11.6 Navigation with GoRouter and an auth redirect
@@ -640,7 +668,8 @@ This is the mobile mirror of the backend's `AppError` plus `errorHandler`.
 - `mobile/lib/core/router/app_router.dart` uses a single `authRedirect` driven by the splash state and `isAuthenticatedProvider`. A `refreshListenable` re-runs the redirect when the session changes.
 - `app_routes.dart`: `publicPaths` (login, register, verify-email, forgot/reset password); everything else needs a session.
 - The password-reset token travels in GoRouter `extra`, **never in the URL**.
-- The trip screens live inside a shell with a bottom nav: Discover, My Trips, Alerts, Profile.
+- The signed-in shell has a bottom nav: **Home, Discover, Alerts, Profile**. My trips is a pushed screen (`/my-trips`) opened from Home's *See all*.
+- First run: the splash sends signed-out users to `/onboarding` until the `onboarding_seen` flag is stored in secure storage; signed-in users go to Home. The decision lives in the same pure `authRedirect` function, so it is unit-tested (`test/features/onboarding/onboarding_redirect_test.dart`).
 
 ### 11.7 Flavors and build-time configuration (mirrors Week 7)
 
@@ -663,7 +692,45 @@ This is the mobile mirror of the backend's `AppError` plus `errorHandler`.
 - `flutter gen-l10n` with `lib/l10n/app_en.arb` and `app_es.arb`; every failure message is localized.
 - Material 3 theme in `core/theme/`, `flutter_screenutil` for responsive sizing, and branded native splash and launcher icons.
 - `very_good_analysis` lint rules.
-- Widget and provider tests in `mobile/test/` cover OTP input, email verification, password-reset routes, bookmarks and trip search.
+- Widget and provider tests in `mobile/test/` cover OTP input, email verification, password-reset routes, bookmarks, trip search, onboarding redirects, the Home greeting and open-trip filter, every invitation view (organizer, member, invitee, full trip, confirm dialogs), the invite sheet, and the weather card for every condition × day/night × light/dark (85 tests).
+
+### 11.11 Calling third-party APIs from the app (weather)
+
+**What we learned.** Not every HTTP call should carry the user's identity. Ask for the least permission that does the job, and treat external services as unreliable.
+
+**Where it is used.** `mobile/lib/features/weather/`:
+- `weather_providers.dart` builds a **separate plain Dio** (`weatherDioProvider`) with no `AuthInterceptor`, so the JWT never leaves our own backend.
+- `weather_repository.dart`: `geolocator` with **coarse** location only (`ACCESS_COARSE_LOCATION`, iOS `NSLocationWhenInUseUsageDescription`); last known position first, else a low-accuracy fix with an 8 s limit → BigDataCloud reverse geocoding (keyless) for the place name → Open-Meteo forecast (keyless, `timezone=auto`). Any failure becomes `WeatherUnavailable`, and the card shows Retry.
+- `domain/weather_snapshot.dart` maps WMO weather codes to a small `WeatherCondition` enum, so the UI never deals with raw codes.
+- `currentWeatherProvider(languageCode)` is `keepAlive`, so switching tabs does not re-fetch.
+
+### 11.12 Custom painting, animation and accessibility (weather moods)
+
+**What we learned.** A `CustomPainter` driven by one `AnimationController` can give each state its own feel cheaply, as long as the painting is deterministic and respects the user's motion settings.
+
+**Where it is used.** `mobile/lib/features/weather/presentation/widgets/weather_mood.dart` and `weather_card.dart`:
+- `WeatherMood.of(snapshot, darkTheme:)` picks a palette and an effect: sunny glow, twinkling stars (clear night), drifting clouds, slanted rain, rain + lightning flash (storm), swaying snow, mist bands. Night, storms and the dark theme always use a dark card.
+- `SkyDecorPainter` uses a **seeded pseudo-random** function, so stars and drops sit in the same places every frame; only `t` (0 → 1, 6 s loop) moves them.
+- `RepaintBoundary` keeps the animated layer from repainting the text above it; `IgnorePointer` keeps it out of hit-testing.
+- `MediaQuery.disableAnimationsOf(context)` (Reduce Motion) stops the loop and shows a still scene; the loading pulse does the same.
+- `Semantics(label: summary + tip, excludeSemantics: true)` gives screen readers one sentence instead of a dozen fragments.
+- `test/features/weather/weather_card_test.dart` renders all 32 combinations, pumping fixed frames (never `pumpAndSettle` on an endless animation).
+
+### 11.13 Building UI that fits the design system
+
+**What we learned.** New screens should reuse the shared pieces before inventing new ones, and feedback from real screenshots beats guessing.
+
+**Where it is used.**
+- `core/widgets/app_button.dart` gained `compact: true` (40 px, smaller label) instead of one-off button styles; it is used for invitation Accept / Decline and settlement Mark as paid / Confirm received.
+- Invitation UI (`features/trips/presentation/widgets/invitation_widgets.dart`, `invite_users_sheet.dart`) is built from `GroupCard`, `DetailPill`, `DetailBanner`, `TintedIcon` and `MemberAvatar`. A first version used a large navy hero card. The review showed it repeated trip details already on the page, so it became a plain white card ("*Name* invited you" + two buttons) like the sections around it.
+- Destructive or one-way actions (decline, withdraw, cancel trip) go through the same confirm dialog: tinted icon, title, body, filled confirm, outlined Cancel.
+- Feedback is specific: each action shows its own toast ("You're in!", "Invitation withdrawn"), read from the controller's marker only if this action set it (`identical(before, after)` check), so a settlement action never shows an invitation message.
+
+### 11.14 Onboarding and rebranding
+
+- `features/onboarding/`: a `PageView` of three slides plus a welcome screen; remote photos (Pexels) are precached and fade in, with a tinted fallback on error; the Next button shows progress as a ring; Skip jumps to the welcome screen. Seen once, then the flag is stored.
+- **Rebrand to SafarNama** touched every place a user sees the name: Android `android:label`, iOS `CFBundleDisplayName` / `CFBundleName` and permission texts, macOS `PRODUCT_NAME`, web `index.html` + `manifest.json`, flavor names (`core/config/flavor.dart`), `appTitle` and in-app sentences in both ARB files, README and tests. The bundle ID and Dart package name were **not** changed, so installs update in place.
+- The new logo (`assets/branding/safarnama_full_logo_transparent.png`) was generated from the old artwork: symbol and tagline pixels kept, only the wordmark band redrawn ("Safar" navy, "Nama" orange, Roboto Bold, same width and baseline). Launcher icon and splash use the symbol only, so they did not change.
 
 ---
 
@@ -687,6 +754,9 @@ An honest list from comparing the weekly summaries with the code on 2026-12-22. 
 | Automated backend tests (W8) | None (`npm test` is a placeholder); Postman only | Add integration tests for capacity races, settlement and auth |
 | Backups and restore drill (W7) | Not scripted | `pg_dump` script plus a documented restore test |
 | Push notifications | `firebase_messaging` declared on mobile but not wired | Connect FCM tokens to the notification worker |
+| "My invitations" inbox | An invitee finds an invitation only via its notification or by opening the trip | `GET /invitations/mine` (the `(invited_user_id, status)` index already exists) and a Home section |
+| Stale invitations on non-open trips | Pending invitations stay `PENDING` when a trip starts or is cancelled (accept is still blocked) | Cancel them in `updateTripStatus`, with an `INVITATION_CANCELLED` notification |
+| Dev hot reload in Docker | Images bake in the source; every change needs `--build` | A dev Compose override with a bind mount and `nodemon` |
 
 ---
 
@@ -740,3 +810,11 @@ An honest list from comparing the weekly summaries with the code on 2026-12-22. 
 | API docs | `src/docs/openapi.yaml` → `/api-docs` | `lib/features/*/*.md` |
 | Containers | `Dockerfile`, `compose.yaml` | n/a |
 | Environments | `.env` / `env.js` | `core/config/flavor.dart` + `--dart-define` |
+| Invitations | `modules/invitations/`, `migrations/20261222120000-create-trip-invitations.js` | `features/trips/presentation/widgets/invitation_widgets.dart`, `invite_users_sheet.dart`, `trip_detail_page.dart` |
+| Partial unique index | `create-trip-invitations` migration | n/a |
+| Notification types / recipients | `workers/notification.worker.js` | `features/notifications/presentation/notifications_page.dart` (icon per type) |
+| Per-user cached state | n/a | `features/notifications/presentation/riverpod/notification_providers.dart` |
+| Third-party APIs + location | n/a | `features/weather/data/weather_repository.dart`, `weather_providers.dart` |
+| Custom painting + animation | n/a | `features/weather/presentation/widgets/weather_mood.dart` |
+| Onboarding / first run | n/a | `features/onboarding/`, `features/splash/`, router `authRedirect` |
+| Branding | n/a | `assets/branding/`, `core/theme/app_assets.dart`, platform manifests |
